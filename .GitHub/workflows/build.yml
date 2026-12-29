@@ -1,115 +1,263 @@
-name: Build APK
+name: Build Sniper Entry APK
+
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: write
+
 jobs:
-  apk:
+  build-apk:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-      - name: Create Android project
+
+      - name: Create Android Project Structure
         run: |
-          test -f index.html || { echo "index.html not found"; exit 1; }
-          mkdir -p app/src/main/assets app/src/main/java/com/sniper/entry
+          if [ ! -f index.html ]; then
+            echo "Error: index.html not found in root directory!"
+            exit 1
+          fi
+
+          mkdir -p app/src/main/assets
+          mkdir -p app/src/main/java/com/sniper/entry
+          mkdir -p app/src/main/res/values
+
           cp index.html app/src/main/assets/index.html
 
+          # Enhanced addon.js: Properly saves & resets High, Low, and SL Factor
           cat > app/src/main/assets/addon.js <<'EOF'
           document.addEventListener('DOMContentLoaded', () => {
             const h = document.getElementById('highInput');
             const l = document.getElementById('lowInput');
             const pills = document.querySelectorAll('.sl-pill');
-            let f = localStorage.getItem('f') || '';
-            h.value = localStorage.getItem('h') || '';
-            l.value = localStorage.getItem('l') || '';
-            const save = () => {
-              localStorage.setItem('h', h.value);
-              localStorage.setItem('l', l.value);
-              localStorage.setItem('f', f);
+            const resetBtn = document.getElementById('resetBtn');
+            const calcBtn = document.getElementById('calcBtn');
+
+            if (!h || !l) return;
+
+            let f = localStorage.getItem('sniper_f') || '';
+            h.value = localStorage.getItem('sniper_h') || '';
+            l.value = localStorage.getItem('sniper_l') || '';
+
+            const saveState = () => {
+              localStorage.setItem('sniper_h', h.value);
+              localStorage.setItem('sniper_l', l.value);
+              localStorage.setItem('sniper_f', f);
             };
-            h.addEventListener('input', save);
-            l.addEventListener('input', save);
-            pills.forEach(p => p.addEventListener('click', () => { f = p.dataset.factor; save(); }));
-            document.getElementById('resetBtn').addEventListener('click', () => { f = ''; save(); });
-            const pill = [...pills].find(p => p.dataset.factor === f);
-            if (pill) pill.click();
-            if (h.value && l.value) document.getElementById('calcBtn').click();
+
+            h.addEventListener('input', saveState);
+            l.addEventListener('input', saveState);
+
+            pills.forEach(p => {
+              p.addEventListener('click', () => {
+                f = p.dataset.factor || '';
+                saveState();
+              });
+            });
+
+            if (resetBtn) {
+              resetBtn.addEventListener('click', () => {
+                f = '';
+                localStorage.removeItem('sniper_h');
+                localStorage.removeItem('sniper_l');
+                localStorage.removeItem('sniper_f');
+              });
+            }
+
+            // Restore selected SL Factor pill
+            if (f) {
+              const savedPill = [...pills].find(p => p.dataset.factor === f);
+              if (savedPill) savedPill.click();
+            }
+
+            // Auto-calculate on load if values exist
+            if (h.value && l.value && calcBtn) {
+              setTimeout(() => calcBtn.click(), 100);
+            }
           });
           EOF
-          sed -i 's#</body>#<script src="addon.js"></script></body>#' app/src/main/assets/index.html
 
+          # Safely inject addon.js before closing </body> tag
+          sed -i 's#</body>#<script src="addon.js"></script></body>#i' app/src/main/assets/index.html
+
+          # settings.gradle
           cat > settings.gradle <<'EOF'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          pluginManagement {
+            repositories {
+              google()
+              mavenCentral()
+              gradlePluginPortal()
+            }
+          }
+          dependencyResolutionManagement {
+            repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+            repositories {
+              google()
+              mavenCentral()
+            }
+          }
           rootProject.name = 'SniperEntry'
           include ':app'
           EOF
 
-          cat > app/build.gradle <<'EOF'
-          plugins { id 'com.android.application' version '8.5.2' }
+          # Root build.gradle
+          cat > build.gradle <<'EOF'
+          plugins {
+            id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF
+
+          # app/build.gradle with Java 17 compatibility & versionName based on GitHub run number
+          cat > app/build.gradle <<EOF
+          plugins {
+            id 'com.android.application'
+          }
+
           android {
             namespace 'com.sniper.entry'
             compileSdk 34
+
             defaultConfig {
               applicationId 'com.sniper.entry'
               minSdk 24
               targetSdk 34
-              versionCode 1
-              versionName '1.0'
+              versionCode ${GITHUB_RUN_NUMBER:-1}
+              versionName "1.0.${GITHUB_RUN_NUMBER:-0}"
+            }
+
+            buildTypes {
+              release {
+                minifyEnabled false
+              }
+            }
+
+            compileOptions {
+              sourceCompatibility JavaVersion.VERSION_17
+              targetCompatibility JavaVersion.VERSION_17
             }
           }
           EOF
 
+          # App Theme matching Sniper Entry Dark Background (#070B14)
+          cat > app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+            <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+              <item name="android:windowBackground">#070B14</item>
+              <item name="android:statusBarColor">#070B14</item>
+              <item name="android:navigationBarColor">#070B14</item>
+            </style>
+          </resources>
+          EOF
+
+          # AndroidManifest.xml
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <uses-permission android:name="android.permission.INTERNET"/>
-            <application android:label="Sniper Entry" android:theme="@android:style/Theme.Material.NoActionBar">
-              <activity android:name=".MainActivity" android:exported="true"
-                  android:windowSoftInputMode="adjustResize"
-                  android:configChanges="orientation|screenSize|keyboardHidden">
+            <uses-permission android:name="android.permission.INTERNET" />
+            <application
+              android:label="Sniper Entry"
+              android:theme="@style/AppTheme"
+              android:usesCleartextTraffic="true">
+              <activity
+                android:name=".MainActivity"
+                android:exported="true"
+                android:windowSoftInputMode="adjustResize"
+                android:configChanges="orientation|screenSize|keyboardHidden">
                 <intent-filter>
-                  <action android:name="android.intent.action.MAIN"/>
-                  <category android:name="android.intent.category.LAUNCHER"/>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
                 </intent-filter>
               </activity>
             </application>
           </manifest>
           EOF
 
+          # Enhanced MainActivity.java (WebView tweaks, Zoom off, Smooth Scroll, Back press handling)
           cat > app/src/main/java/com/sniper/entry/MainActivity.java <<'EOF'
           package com.sniper.entry;
 
           import android.app.Activity;
+          import android.graphics.Color;
           import android.os.Bundle;
+          import android.view.View;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
           import android.webkit.WebView;
+          import android.webkit.WebViewClient;
 
           public class MainActivity extends Activity {
+            private WebView webView;
+
             @Override
-            protected void onCreate(Bundle state) {
-              super.onCreate(state);
-              WebView web = new WebView(this);
-              web.setBackgroundColor(0xFF070B14);
-              web.getSettings().setJavaScriptEnabled(true);
-              web.getSettings().setDomStorageEnabled(true);
-              setContentView(web);
-              web.loadUrl("file:///android_asset/index.html");
+            protected void onCreate(Bundle savedInstanceState) {
+              super.onCreate(savedInstanceState);
+
+              webView = new WebView(this);
+              webView.setBackgroundColor(Color.parseColor("#070B14"));
+              webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+
+              WebSettings settings = webView.getSettings();
+              settings.setJavaScriptEnabled(true);
+              settings.setDomStorageEnabled(true);
+              settings.setDatabaseEnabled(true);
+              settings.setAllowFileAccess(true);
+              settings.setUseWideViewPort(true);
+              settings.setLoadWithOverviewMode(true);
+              settings.setBuiltInZoomControls(false);
+              settings.setDisplayZoomControls(false);
+
+              webView.setWebViewClient(new WebViewClient());
+              webView.setWebChromeClient(new WebChromeClient());
+
+              setContentView(webView);
+              webView.loadUrl("file:///android_asset/index.html");
+            }
+
+            @Override
+            public void onBackPressed() {
+              if (webView != null && webView.canGoBack()) {
+                webView.goBack();
+              } else {
+                super.onBackPressed();
+              }
             }
           }
           EOF
-      - name: Build
+
+      - name: Build Debug APK
         run: gradle :app:assembleDebug --no-daemon
-      - name: Publish release
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk SniperEntry-v${{ github.run_number }}.apk
+
+      - name: Upload APK as Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SniperEntry-APK
+          path: SniperEntry-v${{ github.run_number }}.apk
+
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk SniperEntry.apk
-          gh release create "v${{ github.run_number }}" SniperEntry.apk --title "Sniper Entry v${{ github.run_number }}" --notes "APK"
+          gh release create "v${{ github.run_number }}" "SniperEntry-v${{ github.run_number }}.apk" \
+            --title "Sniper Entry v${{ github.run_number }}" \
+            --notes "Automated Android APK build for Sniper Entry Quantitative Trading Calculator."
